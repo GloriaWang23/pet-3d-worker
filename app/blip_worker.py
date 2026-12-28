@@ -38,6 +38,7 @@ def write_paths():
 write_paths()
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
 from dataclasses import replace  # noqa: E402
 from PIL import Image  # noqa: E402
 from blip3d.utils import backend  # noqa: E402
@@ -48,7 +49,7 @@ import blip3d.infer.cascade as cascade  # noqa: E402
 import blip3d.train.ckpt as ckpt  # noqa: E402
 from blip3d.cond import prep as P  # noqa: E402
 from blip3d.infer.export import decode  # noqa: E402
-from blip3d.infer.pipeline import Pipeline  # noqa: E402
+import blip3d.infer.pipeline as pipeline  # noqa: E402
 from blip3d.infer.presets import preset_for  # noqa: E402
 
 print(f"imports {time.time() - T0:.1f}s", flush=True)
@@ -62,6 +63,22 @@ def load_needed(ckpt_dir, use_ema=True, require_ema=True):
 
 
 ckpt.load_state = load_needed
+
+
+def load_tower(*args, **kwargs):
+    """建模型时不生成随机初始值：马上就会被真权重盖掉，却要花几十秒。有权重没读到时，原来的代码会报错。"""
+    init, names = torch.nn.init, ("uniform_", "normal_", "constant_", "ones_", "zeros_", "trunc_normal_", "xavier_uniform_", "xavier_normal_", "kaiming_uniform_", "kaiming_normal_")
+    old = {n: getattr(init, n) for n in names}
+    try:
+        for n in names:
+            setattr(init, n, lambda tensor, *a, **k: tensor)
+        return _load_tower(*args, **kwargs)
+    finally:
+        for n, f in old.items():
+            setattr(init, n, f)
+
+
+_load_tower, pipeline.load_tower = pipeline.load_tower, load_tower
 ON_CPU = os.environ.get("BLIP_LOAD", "cpu") == "cpu"
 STEPS, TEX_STEPS, SEED = 12, 6, 42
 SHAPE_512 = replace(cascade.CASCADE_1024_SHAPE_512, steps=STEPS)
@@ -112,7 +129,7 @@ class OneAtATime(dict):
 
 t = time.time()
 w = f"{MODELS}/blip"
-PIPE = Pipeline.cascade_1024(f"{w}/ss_ema", f"{w}/shape_ema", f"{w}/shape_1024_ema", f"{w}/tex_1024_ema", device="cpu" if ON_CPU else "cuda")
+PIPE = pipeline.Pipeline.cascade_1024(f"{w}/ss_ema", f"{w}/shape_ema", f"{w}/shape_1024_ema", f"{w}/tex_1024_ema", device="cpu" if ON_CPU else "cuda")
 print(f"weights read {time.time() - t:.1f}s", flush=True)
 
 
@@ -124,11 +141,9 @@ def encoders(device):
 
 
 t = time.time()
-for tower in PIPE.towers.values():
-    move(tower, "cpu")
+with ThreadPoolExecutor(6) as pool:  # 几个模型同时固定到内存
+    list(pool.map(lambda m: put(m, "cpu"), [m for x in PIPE.towers.values() for m in (x.flow, x.connector, x.views) if m is not None] + [PIPE.encoder.qwen, PIPE.encoder.dino.model]))
 PIPE.towers = OneAtATime(PIPE.towers)
-for m in (PIPE.encoder.qwen, PIPE.encoder.dino.model):
-    put(m, "cpu")
 if not ON_CPU:
     torch.cuda.empty_cache()
 print(f"weights pinned {time.time() - t:.1f}s", flush=True)
