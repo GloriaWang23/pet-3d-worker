@@ -33,6 +33,7 @@ def paint(m,tid,bc):
     """模型自己的颜色画到屏幕上；没颜色就全灰"""
     q=tid>=0;o=np.zeros(tid.shape+(3,));f=m['F'][tid[q]];w=bc[q][...,None]
     o[q]=samp(m['T'],(m['U'][f]*w).sum(1)) if m['T'] is not None else (m['C'][f]*w).sum(1) if m['C'] is not None else 128;return o
+WORKERS=-1  # 找最近点用几个线程；线上按容器分到的 CPU 数设
 def geom(path,V,F,U=None):
     """只写形状（可带展开坐标），给显卡步骤用"""
     ps=[V.astype(np.float32).tobytes(),F.astype(np.uint32).tobytes()]+([U.astype(np.float32).tobytes()] if U is not None else []);bv,o=[],0

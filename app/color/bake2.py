@@ -1,6 +1,6 @@
 """BLIP-3D 官方导出 + 标准四面图 → 手机版模型（颜色写进文件）。全自动，不逐只调。
 python bake.py <official.glb> <四面图前缀 v-1-sheet> <输出.glb> [面数]"""
-import sys,time,cv2;cv2.setNumThreads(2);from reg import *
+import sys,time,cv2;cv2.setNumThreads(2);from reg import *;import lib
 import fast_simplification as fs,xatlas
 from scipy.spatial import cKDTree
 from concurrent.futures import ThreadPoolExecutor
@@ -75,7 +75,7 @@ def save(f,V,N,U,F,T,q=88,NM=None):
     j=json.dumps(g).encode();j+=b' '*(-len(j)%4);open(f,'wb').write(struct.pack('<4sII',b'glTF',2,28+len(j)+len(blob))+struct.pack('<I4s',len(j),b'JSON')+j+struct.pack('<I4s',len(blob),b'BIN\0')+blob)
 def relief(V0,F0,V,N,U,F,tid,bc,TS,k=4):
     """把高清形状的细毛起伏记到贴图里：每个贴图点找最近的高清表面朝向，换算到低模表面坐标（glTF 规定的方向）"""
-    g=tid>=0;X=interp(V,F,tid,bc)[g];n=interp(N,F,tid,bc)[g];n/=np.linalg.norm(n,axis=1,keepdims=True)+1e-9;V0,F0=weld(V0,F0);N0=normals(V0,F0);d,i=cKDTree(V0).query(X,k,workers=-1);c=N0[i];w=np.clip((c*n[:,None]).sum(-1),0,1)/(d+1e-4);h=(c*w[...,None]).sum(1);bad=w.sum(1)<1e-6;h[bad]=n[bad];h/=np.linalg.norm(h,axis=1,keepdims=True)+1e-9
+    g=tid>=0;X=interp(V,F,tid,bc)[g];n=interp(N,F,tid,bc)[g];n/=np.linalg.norm(n,axis=1,keepdims=True)+1e-9;V0,F0=weld(V0,F0);N0=normals(V0,F0);d,i=cKDTree(V0).query(X,k,workers=lib.WORKERS);c=N0[i];w=np.clip((c*n[:,None]).sum(-1),0,1)/(d+1e-4);h=(c*w[...,None]).sum(1);bad=w.sum(1)<1e-6;h[bad]=n[bad];h/=np.linalg.norm(h,axis=1,keepdims=True)+1e-9
     a,b_,c_=(V[F[:,j]] for j in range(3));ua,ub,uc=(U[F[:,j]] for j in range(3));e1,e2,q1,q2=b_-a,c_-a,ub-ua,uc-ua;s=np.sign(q1[:,0]*q2[:,1]-q1[:,1]*q2[:,0])[:,None];t=(e1*q2[:,1:]-e2*q1[:,1:])*s;b=(e2*q1[:,:1]-e1*q2[:,:1])*s;f=tid[g]
     o=lambda x,y:(lambda z:z/(np.linalg.norm(z,axis=1,keepdims=True)+1e-12))(x-(x*y).sum(1,keepdims=True)*y)
     T_=o(t[f],n);B_=o(b[f],n);m=np.stack([(h*T_).sum(1),-(h*B_).sum(1),np.clip((h*n).sum(1),.15,1)],-1);m/=np.linalg.norm(m,axis=1,keepdims=True);M=np.full((*tid.shape,3),(128,128,255),np.uint8);M[g]=np.round((m*.5+.5)*255);i=nd.distance_transform_edt(~g,return_distances=False,return_indices=True);return M[i[0],i[1]]
@@ -90,7 +90,7 @@ def undercoat(m,sh,yaw):
     with ThreadPoolExecutor(4) as ex:
         for x,a in ex.map(one,fr.items()): C+=x;w_+=a
     ok=w_>1e-4;C[ok]/=w_[ok][:,None]
-    if (~ok).any(): _,i=cKDTree(V[ok]).query(V[~ok],workers=-1);C[~ok]=C[ok][i]
+    if (~ok).any(): _,i=cKDTree(V[ok]).query(V[~ok],workers=lib.WORKERS);C[~ok]=C[ok][i]
     return C
 def facepick(V,F,q,hd,d,c,hw,hh,W,H):
     """挑出脸：头部、朝前、正面看得到的三角面"""
@@ -116,7 +116,7 @@ def main(src,pre,out,faces=55000,TS=2048,free=False,donor=None,unwrap=None,fill=
         t=time.time();print(f'  {t-t0:5.1f}s {s}',flush=True)
         if k: T_[k]=round(t-last[0],2);last[0]=t
     m=load(src);
-    if donor is not None: d=load(donor) if isinstance(donor,str) else donor;_,i=cKDTree(d['V']).query(m['V'],workers=-1);m['C']=d['C'][i] if d['T'] is None else samp(d['T'],d['U'][i]).astype(np.float64)
+    if donor is not None: d=load(donor) if isinstance(donor,str) else donor;_,i=cKDTree(d['V']).query(m['V'],workers=lib.WORKERS);m['C']=d['C'][i] if d['T'] is None else samp(d['T'],d['U'][i]).astype(np.float64)
     col=colored(m);sh={n:sheetcut(f'{pre}-{n}.png') for n in('front','right','left','back')};yaw,up,sc=orient(m,sh,free);m['V']=turn(m['V'],yaw,up);yaw0,yaw=yaw,0.;tm(f'朝向 {yaw0:.2f} {up} {sc}','定朝向')
     if calm_it: m['V']=calm(m['V'],m['F'],calm_it);tm(f'脸部抹平 {calm_it}','脸部抹平')
     uc=not col
@@ -132,7 +132,7 @@ def main(src,pre,out,faces=55000,TS=2048,free=False,donor=None,unwrap=None,fill=
     if hires:
         im,al=sh['front'];H_,W_=al.shape;d0=frame(V0,yaw)['front'];hw0=abs(z@np.cross(UP,d0))/2;_,q0,hd0=view(m,V0,d0,c,hw0,z[1]/2,im,al,d0);sel,P0=facepick(V,F,q0,hd0,d0,c,hw0,z[1]/2,W_,H_)
     Fa=F[~sel] if sel is not None and sel.any() else F;ur=np.unique(Fa);rm=np.zeros(len(V),np.int64);rm[ur]=np.arange(len(ur));Vr,Fr=V[ur],rm[Fa]
-    if unwrap: V2,F2,U=unwrap(Vr,Fr);d_,vm=cKDTree(Vr).query(V2,workers=-1);assert d_.max()<np.ptp(V,axis=0).max()*1e-4;ms=f'显卡展开 {len(V2)} 点'
+    if unwrap: V2,F2,U=unwrap(Vr,Fr);d_,vm=cKDTree(Vr).query(V2,workers=lib.WORKERS);assert d_.max()<np.ptp(V,axis=0).max()*1e-4;ms=f'显卡展开 {len(V2)} 点'
     else:
         at=xatlas.Atlas();Vs=smooth(Vr,Fr,8);at.add_mesh(Vs.astype(np.float32),Fr.astype(np.uint32));co=xatlas.ChartOptions();co.max_iterations=1;co.normal_deviation_weight=1.;co.max_cost=4.;po=xatlas.PackOptions();po.resolution=TS;po.padding=3;po.bilinear=True;po.bruteForce=False;at.generate(co,po);vm,F2,U=at[0];F2=F2.astype(np.int64);U=U.astype(np.float64);ms=f'展开 {at.chart_count} 块'
     vm=ur[vm];fs0=len(F2)
@@ -167,11 +167,11 @@ def main(src,pre,out,faces=55000,TS=2048,free=False,donor=None,unwrap=None,fill=
     elif m['T'] is not None: t1,b1,_=uvpix(m['U'],m['F'],1024);g1=t1>=0;X1=interp(V0,m['F'],t1,b1)[g1];K=cv2.resize(m['T'],(1024,1024),interpolation=cv2.INTER_AREA)[g1].astype(np.float64)
     elif col and not uc: X1,K=V0,m['C']  # 底色只用来对齐和查错位；看不到的地方按附近毛色平滑过渡
     else: K=None
-    rs=np.random.default_rng(0);s=np.nonzero(conf>.95)[0];s=rs.choice(s,min(30000,len(s)),replace=False);seen=lo[s]/wl[s][:,None];dd,j=cKDTree(X[s]).query(V,48,workers=-1);qq=seen[j];need=conf<.999
+    rs=np.random.default_rng(0);s=np.nonzero(conf>.95)[0];s=rs.choice(s,min(30000,len(s)),replace=False);seen=lo[s]/wl[s][:,None];dd,j=cKDTree(X[s]).query(V,48,workers=lib.WORKERS);qq=seen[j];need=conf<.999
     if K is not None:
-        T1=cKDTree(X1);_,i=T1.query(X[s],8,workers=-1);D=seen-np.median(K[i],axis=1);ww=1/(dd+.01)**2;Dv=((D[j]*ww[...,None]).sum(1)/ww.sum(1)[:,None])[vm];ql=np.percentile(qq,4,axis=1)[vm]-12;qh=np.percentile(qq,96,axis=1)[vm]+8
+        T1=cKDTree(X1);_,i=T1.query(X[s],8,workers=lib.WORKERS);D=seen-np.median(K[i],axis=1);ww=1/(dd+.01)**2;Dv=((D[j]*ww[...,None]).sum(1)/ww.sum(1)[:,None])[vm];ql=np.percentile(qq,4,axis=1)[vm]-12;qh=np.percentile(qq,96,axis=1)[vm]+8
         if fill: base=K[need]
-        else: _,i=T1.query(X[need],3,workers=-1);base=np.median(K[i],axis=1)
+        else: _,i=T1.query(X[need],3,workers=lib.WORKERS);base=np.median(K[i],axis=1)
         fb=np.clip(base+interp(Dv,F2,tid,bc)[g][need],interp(ql,F2,tid,bc)[g][need],interp(qh,F2,tid,bc)[g][need])
     else: fb=interp(np.median(qq,axis=1)[vm],F2,tid,bc)[g][need]
     k2=np.clip(w2[need]/.02,0,1)[:,None]*.9;fb=fb*(1-k2)+np.clip(l2[need]/np.maximum(w2[need],1e-9)[:,None],interp(np.percentile(qq,10,axis=1)[vm],F2,tid,bc)[g][need],interp(np.percentile(qq,90,axis=1)[vm],F2,tid,bc)[g][need])*k2;C[need]=C[need]*conf[need][:,None]+fb*(1-conf[need][:,None]);tm('补色','补色')

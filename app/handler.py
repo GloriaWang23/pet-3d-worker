@@ -89,7 +89,7 @@ def diagnostics():
     """只给部署测试用：机器情况，以及 BLIP-3D 的调优结果（存进镜像后，新机器就不用再调一遍）。"""
     path = os.environ.get("FLEX_GEMM_AUTOTUNE_CACHE_PATH", "")
     tune = json.load(open(path)) if os.path.isfile(path) else None
-    return dict(ok=True, image=IMAGE, gpu=service.gpu(), memory=service.memory(), cpus=len(os.sched_getaffinity(0)), uptime=round(time.time() - service.T0), jobs_done=DONE, dead=SVC.dead(), autotune=tune)
+    return dict(ok=True, image=IMAGE, gpu=service.gpu(), memory=service.memory(), cpu=service.cpu(), uptime=round(time.time() - service.T0), jobs_done=DONE, dead=SVC.dead(), autotune=tune)
 
 
 def fail(code, message, timings, refresh):
@@ -119,7 +119,7 @@ def handler(event):
         timings.update(work.timings, upload=round(time.time() - t, 2), total=round(time.time() - t0, 2))
         DONE += 1
         print(f"job done {json.dumps(timings)}", flush=True)
-        return dict(ok=True, image=IMAGE, uptime=round(t0 - service.T0), job_number=DONE, timings=timings, memory=service.memory(), **info, **files)
+        return dict(ok=True, image=IMAGE, uptime=round(t0 - service.T0), job_number=DONE, timings=timings, memory=service.memory(), cpu=service.cpu(), **info, **files)
     except JobError as e:
         return fail(e.code, str(e), timings | (work.timings if work else {}), False)
     except Exception as e:

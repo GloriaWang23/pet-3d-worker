@@ -6,14 +6,33 @@ op = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 H = {"Authorization": "Bearer " + os.environ["RUNPOD_API_KEY"], "User-Agent": "pet-3d/1"}
 ctl = lambda *a: subprocess.run(["runpodctl", *a], capture_output=True, text=True, timeout=60)
 say = lambda *a: print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+def stop(e):
+    """两条路都走：清掉排队的任务，再把机器数改成 0。管理接口偶尔连不上，要一直重试。"""
+    out = []
+    try:
+        req = urllib.request.Request(f"https://api.runpod.ai/v2/{e}/purge-queue", b"{}", {**H, "Content-Type": "application/json"})
+        out.append(f"清掉排队 {json.load(op(req, timeout=20)).get('removed')} 个")
+    except Exception as x:
+        out.append(f"清排队失败 {type(x).__name__}")
+    for i in range(20):
+        r = ctl("serverless", "update", e, "--workers-max", "0", "--workers-min", "0")
+        if r.returncode == 0:
+            return "，".join(out + ["已改成 0 台"])
+        if i == 0:
+            say("管理接口连不上，继续重试关停", r.stderr[:120] or r.stdout[:120])
+        time.sleep(10)
+    return "，".join(out + ["没能改成 0 台！需要手动处理"])
+
+
 last, since, told, step, bad = {}, {}, set(), 0.0, 0
 while True:
     try:
         spent = start - json.loads(ctl("user").stdout)["clientBalance"]
         if spent >= cap:
             for n, e in eps.items():
-                r = ctl("serverless", "update", e, "--workers-max", "0", "--workers-min", "0")
-                say("超过上限，已关停", n, "成功" if r.returncode == 0 else "失败！" + r.stderr[:200])
+                say("超过上限，关停", n, stop(e))
             break
         if spent >= step + 0.1:
             step = spent

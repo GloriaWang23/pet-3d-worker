@@ -2,6 +2,7 @@
 import json, os, subprocess, threading, time
 
 import comfy
+import lib
 from ipc import Client, WorkerDied
 
 APP = os.path.dirname(os.path.abspath(__file__))
@@ -59,12 +60,25 @@ def memory():
     return dict(limit_gb=gb(limit), used_gb=gb(used), peak_gb=gb(peak), held_gb=gb(anon))
 
 
+def cpu():
+    """容器真正分到几个 CPU（机器显示的核数常常大得多），以及因为用超被系统暂停的累计秒数。"""
+    n, paused = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count(), None
+    try:
+        quota, period = open("/sys/fs/cgroup/cpu.max").read().split()
+        if quota != "max":
+            n = min(n, round(int(quota) / int(period), 1))
+        paused = round(int(next(x.split()[1] for x in open("/sys/fs/cgroup/cpu.stat") if x.startswith("throttled_usec"))) / 1e6, 1)
+    except (OSError, StopIteration, ValueError):
+        pass
+    return dict(cpus=n, paused_s=paused)
+
+
 class Service:
     def __init__(self):
         self.models = find_models()
         log(f"models at {self.models}")
         g = gpu()
-        log(f"gpu {g} memory {memory()} cpus {len(os.sched_getaffinity(0))}")
+        log(f"gpu {g} memory {memory()} cpu {cpu()}")
         if g["total_mb"] < MIN_VRAM_MB:
             raise RuntimeError(f"needs a 32 GB GPU, got {g}")
         for sub in ("diffusion_models", "text_encoders", "vae", "background_removal"):
@@ -73,6 +87,7 @@ class Service:
                 link = f"{comfy.ROOT}/models/{sub}/{f}"
                 if not os.path.lexists(link):
                     os.symlink(f"{self.models}/comfy/{sub}/{f}", link)
+        lib.WORKERS = max(1, min(8, int(cpu()["cpus"])))
         port = comfy.URL.rsplit(":", 1)[1]
         self.comfy = self._spawn("comfy", ["/opt/ea/bin/python", "main.py", "--listen", "127.0.0.1", "--port", port, *comfy.LEAN], comfy.ROOT)
         self.blip = self._worker("blip", "/opt/eb/bin/python")
@@ -94,7 +109,7 @@ class Service:
     @staticmethod
     def _warm():
         """上色里的编译部分先跑一遍，不占第一单的时间。"""
-        import numpy as np, lib
+        import numpy as np
         lib.raster(np.zeros((3, 3)), np.zeros((1, 3), np.int64), 8, 8)
 
     def wait(self, limit=600):
