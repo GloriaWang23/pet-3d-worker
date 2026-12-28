@@ -6,7 +6,8 @@ import lib
 URL = os.environ.get("COMFY_URL", "http://127.0.0.1:18188")
 ROOT = os.environ.get("COMFY_ROOT", "/opt/ComfyUI")
 IN, OUT = f"{ROOT}/input", f"{ROOT}/output"
-LEAN = ("--disable-auto-launch", "--front-end-root", "/app/noweb", "--disable-partner-nodes", "--disable-all-custom-nodes", "--disable-assets")  # 只当后台用：不带网页、付费节点和插件
+LEAN = ("--disable-auto-launch", "--front-end-root", "/app/noweb", "--disable-partner-nodes", "--disable-all-custom-nodes", "--disable-assets",  # 只当后台用：不带网页、付费节点和插件
+        "--cache-lru", "100")  # 默认会在每次换工作流时扔掉画图模型；改成留最近 100 个节点的结果（一只约 60 个）
 SEED = 42
 VIEWS = ("front", "left", "back", "right")
 TURBO_SIGMAS = "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"  # 官方 8 步时间表
@@ -32,10 +33,26 @@ def up():
         return False
 
 
+FREE_GB = 24  # 建模前显卡至少要空出这么多
+
+
+def vram_free():
+    d = http("/system_stats")["devices"][0]
+    return (d["vram_free"] - d["torch_vram_free"]) / 1e9
+
+
 def free():
-    """建模前把画图模型从显存里清掉。"""
-    http("/free", {"unload_models": True, "free_memory": True})
-    time.sleep(0.6)
+    """建模前让画图模型离开显卡，权重留在内存里（见 scripts/patch_comfy.py）。腾不够就彻底清空。"""
+    for full in (False, True):
+        http("/free", {"unload_models": True, "free_memory": full})
+        end = time.time() + (3 if full else 1.5)
+        while time.time() < end:
+            time.sleep(0.05)
+            got = vram_free()
+            if got >= FREE_GB:
+                print(f"vram free {got:.1f} GB{' after full unload' if full else ''}", flush=True)
+                return
+    print(f"vram free only {got:.1f} GB", flush=True)
 
 
 def run(graph, limit=300):

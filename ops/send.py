@@ -1,5 +1,5 @@
 """ops/run.sh send <端点ID> <输出目录> <标签> <种类:照片>…
-同时提交一只或多只，盯到结束。每 5 秒查一次，把排队、计费时间、每步用时和文件存下来。超过 LIMIT_S（默认 900 秒）就取消。"""
+同时提交一只或多只，盯到结束。每 5 秒查一次，把排队、计费时间、每步用时和文件存下来。总时间超过 LIMIT_S（默认 900 秒，含排队）或单只执行超过 RUN_LIMIT_S 就取消。"""
 import base64, json, os, sys, time, urllib.request
 
 ep, out, label, *pets = sys.argv[1:]
@@ -25,7 +25,7 @@ for p in pets:
     kind, _, path = p.partition(":")
     inp = {"task": "diagnostics"} if kind == "diagnostics" else {"species": kind, "inline": True, "photo_b64": base64.b64encode(open(path, "rb").read()).decode()}
     jobs[api("run", {"input": inp})["id"]] = (kind, os.path.basename(path).split("-")[0].split(".")[0] or kind)
-t0, last, rows = time.time(), None, []
+t0, last, began, stopped = time.time(), None, {}, False
 while jobs:
     if time.time() - t0 > float(os.environ.get("LIMIT_S", 900)):
         for j in jobs:
@@ -37,6 +37,10 @@ while jobs:
         print(f"[{time.time() - t0:5.0f}s] {state}", flush=True); last = state
     for j in list(jobs):
         r = api(f"status/{j}")
+        if r["status"] == "IN_PROGRESS" and time.time() - began.setdefault(j, time.time()) > float(os.environ.get("RUN_LIMIT_S", 1e9)) and not stopped:
+            print("这一只跑太久，自动止损，全部取消", flush=True); stopped = True
+            for x in jobs:
+                api(f"cancel/{x}", {})
         if r["status"] in ("IN_QUEUE", "IN_PROGRESS"):
             continue
         kind, name = jobs.pop(j)
@@ -46,7 +50,7 @@ while jobs:
                 open(f"{out}/{label}-{name}.{ext}", "wb").write(base64.b64decode(o.pop(k)))
         row = dict(label=label, pet=name, status=r["status"], wall=round(time.time() - t0), queue_s=round(r.get("delayTime", 0) / 1000, 1), run_s=round(r.get("executionTime", 0) / 1000, 1),
                    worker=r.get("workerId"), output=o, error=r.get("error"))
-        rows.append(row); print(json.dumps(row, ensure_ascii=False), flush=True)
+        with open(f"{out}/runs.jsonl", "a") as f:  # 出一只存一只，中途断了也不丢
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        print(json.dumps(row, ensure_ascii=False), flush=True)
     time.sleep(5)
-with open(f"{out}/runs.jsonl", "a") as f:
-    f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)

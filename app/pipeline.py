@@ -1,6 +1,6 @@
 """一次任务：一张照片 → 带骨骼的 3D 宠物。每一步都是固定参数，不逐只调整。"""
 import glob, io, os, shutil, time, uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 import cv2
 import numpy as np
@@ -22,7 +22,8 @@ except ImportError:
 Image.MAX_IMAGE_PIXELS = 120_000_000
 MAX_SIDE = 3072  # 超大照片先缩小；后面只裁宠物附近并缩到 1024
 GRAY = (205, 205, 205)
-POOL = ThreadPoolExecutor(1)
+POOL = ThreadPoolExecutor(1)  # 骨骼
+SIDE = ThreadPoolExecutor(3)  # 显卡忙着的时候，顺手把后面要用的先算好
 
 
 class JobError(Exception):
@@ -139,6 +140,16 @@ class Job:
             if im.getchannel(3).point(lambda a: 255 * (a > 128)).getbbox() is None:
                 raise JobError("internal", f"the {v} view came out empty")
             im.save(self.path(f"s1-{v}.png"), compress_level=1)
+        self.shape_req = {"views": {v: self.path(f"s1-{v}.png") for v in comfy.VIEWS}, "out": self.path("shape.npz")}
+        self.ahead = SIDE.submit(self._ahead)
+        self.webp = SIDE.submit(lambda: Image.open(self.path("sheet.png")).convert("RGB").save(self.path("views.webp"), quality=90))
+
+    def _ahead(self):
+        """画正脸时，建模程序先把四面图处理好（只用 CPU）。没做成也没关系，建模时会自己再做。"""
+        try:
+            self.blip_worker.call(self.key + "-a", dict(self.shape_req, only_prepare=True), 300)
+        except Exception as e:
+            print(f"prepare ahead failed: {type(e).__name__}: {e}", flush=True)
 
     def face(self):
         front = self.views["front"]
@@ -149,13 +160,15 @@ class Job:
         paste_face(front, face_in, face).save(self.path("f1-front.png"), compress_level=1)
         for v in ("left", "back", "right"):
             shutil.copy(self.path(f"s1-{v}.png"), self.path(f"f1-{v}.png"))
+        self.hi = SIDE.submit(hires.make, self.path("s1-front.png"), self.path("face.png"), None, self.path("hi.png"))
 
     def shape(self):
         t = time.time()
         self.before_shape()
         self.timings["wait_blip"] = round(time.time() - t, 2)
         comfy.free()
-        self.blip_info = self.blip_worker.call(self.key, {"views": {v: self.path(f"s1-{v}.png") for v in comfy.VIEWS}, "out": self.path("shape.npz")}, 150)
+        self.ahead.result()
+        self.blip_info = self.blip_worker.call(self.key, self.shape_req, 150)
 
     def shell(self):
         z = np.load(self.path("shape.npz"))
@@ -166,7 +179,7 @@ class Job:
         shutil.move(comfy.output(prefix), self.path("shell.glb"))
 
     def color(self):
-        hires.make(self.path("s1-front.png"), self.path("face.png"), None, self.path("hi.png"))
+        self.hi.result()
         m = bake.main(self.path("shell.glb"), self.path("f1"), self.path("pet.glb"), unwrap=comfy.unwrap, hires=self.path("hi.png"), donor=self.donor, calm_it=30, on_mesh=self._start_rig)
         self.info = dict(faces=int(m["faces"]), cover=m["cover"], color_steps=m["time"])
 
@@ -194,10 +207,13 @@ class Job:
             finally:
                 self.timings[name] = round(time.time() - t, 2)
                 print(f"step {name} {self.timings[name]}s", flush=True)
-        Image.open(self.path("sheet.png")).convert("RGB").save(self.path("views.webp"), quality=90)
+        self.webp.result()
         return dict(self.info, mb=round(os.path.getsize(self.path("pet.glb")) / 1e6, 2), shape_steps=self.blip_info)
 
     def clean(self):
+        for f in (getattr(self, n, None) for n in ("ahead", "webp", "hi", "_rig")):
+            if f:
+                wait([f], 5)  # 中途失败时，别在它们还在写文件时删目录
         shutil.rmtree(self.dir, ignore_errors=True)
         for d in (comfy.IN, f"{comfy.IN}/3d", comfy.OUT, f"{comfy.OUT}/3d"):
             for f in glob.glob(f"{d}/{self.key}-*"):

@@ -31,14 +31,19 @@ RUN set -e; get(){ git init -q "$1"; git -C "$1" remote add origin "$2"; git -C 
 
 COPY app /app
 COPY models.json /app/models.json
+# NUMBA_CPU_*：编译结果按通用 CPU 存进镜像，任何机器都能直接用，不用第一单现场编译
+# NUMPY_MADVISE_HUGEPAGE=0：有的机器上 numpy 申请大页会让上色慢 8 倍
 ENV COMFY_ROOT=/opt/ComfyUI COMFY_URL=http://127.0.0.1:18188 BLIP_DIR=/opt/blip SKIN_DIR=/opt/skin HF_HOME=/work/hf HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 \
-    NUMBA_NUM_THREADS=4 OMP_NUM_THREADS=4 TRITON_CACHE_DIR=/work/triton FLEX_GEMM_AUTOTUNE_CACHE_PATH=/app/tuning/autotune.json XFORMERS_IGNORE_FLASH_VERSION_CHECK=1 OPENCV_IO_ENABLE_OPENEXR=1
+    NUMBA_NUM_THREADS=4 OMP_NUM_THREADS=4 NUMBA_CPU_NAME=x86-64-v3 NUMBA_CPU_FEATURES=+avx2,+fma,+bmi,+bmi2,+popcnt NUMPY_MADVISE_HUGEPAGE=0 TRITON_CACHE_DIR=/work/triton FLEX_GEMM_AUTOTUNE_CACHE_PATH=/app/tuning/autotune.json XFORMERS_IGNORE_FLASH_VERSION_CHECK=1 OPENCV_IO_ENABLE_OPENEXR=1
 RUN mkdir -p /work/jobs /work/ipc /app/tuning /app/noweb
 
 # 没有显卡也能查的问题在这里就让构建失败，不带到线上（建模库导入时会问显卡型号，自检时给个假的）
-COPY scripts/selfcheck.py scripts/selfcheck_rig.py /build/
-RUN set -e; /opt/ea/bin/python /build/selfcheck.py > /tmp/c.log 2>&1 || { tail -60 /tmp/c.log; exit 1; }; tail -1 /tmp/c.log; rm -rf /tmp/c.log; \
-    cd /app; PYTHONPATH=/app:/app/color /opt/ea/bin/python -c "import runpod, pipeline, service; print('ea', runpod.__version__)"; \
+# touch：编译结果按源文件时间核对，而镜像里的时间只存到整秒，先对齐
+COPY scripts/patch_comfy.py scripts/selfcheck.py scripts/selfcheck_rig.py /build/
+RUN set -e; /opt/ea/bin/python /build/patch_comfy.py /opt/ComfyUI; \
+    touch -d @$(date +%s) /app/color/lib.py /opt/ComfyUI/comfy_extras/mesh3d/uv_unwrap/pack.py; \
+    /opt/ea/bin/python /build/selfcheck.py > /tmp/c.log 2>&1 || { tail -60 /tmp/c.log; exit 1; }; tail -1 /tmp/c.log; rm -rf /tmp/c.log; \
+    cd /app; PYTHONPATH=/app:/app/color /opt/ea/bin/python -c "import runpod, pipeline, service, solo; solo.lib.warm(); solo.start(1); print('ea', runpod.__version__, solo.submit('normals', solo.np.eye(3), solo.np.array([[0, 1, 2]])).result().shape)"; \
     cd /opt/blip; FLEX_GEMM_USE_AUTOTUNE_CACHE=0 /opt/eb/bin/python -c "from blip3d.utils import backend; backend.setup('eval'); import torch; torch.cuda.get_device_name = lambda *a: 'A100'; import flash_attn, cumesh, o_voxel, nvdiffrast.torch; import blip3d.infer.cascade, blip3d.infer.export, blip3d.infer.pipeline, blip3d.infer.presets, blip3d.cond.prep; print('eb', torch.__version__)"; \
     /opt/ec/bin/python /build/selfcheck_rig.py
 

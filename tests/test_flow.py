@@ -2,7 +2,7 @@
 
 用法：python tests/test_flow.py <存有 sheet-18.png 等文件的目录> <照片> <骨骼结果.glb>
 """
-import base64, glob, io, json, os, shutil, sys, tempfile, threading, time
+import asyncio, base64, glob, io, json, os, shutil, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.dont_write_bytecode = True
@@ -17,7 +17,7 @@ for d in ("input", "output/3d", "jobs"):
 import numpy as np
 from PIL import Image
 
-HIST, UP, STATE = {}, {}, {"oom": False, "fail_put": 1}
+HIST, UP, STATE, FREED, ASKED = {}, {}, {"oom": False, "fail_put": 1, "stuck": False}, [], []
 
 
 def fake_run(graph):
@@ -54,10 +54,14 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/photo": return self._send(200, open(PHOTO, "rb").read())
         if self.path == "/missing": return self._send(404)
+        if self.path == "/system_stats":  # stuck：只清显存不管用，要彻底清空才腾得出来
+            ok = FREED and (FREED[-1]["free_memory"] or not STATE["stuck"])
+            return self._send(200, json.dumps({"devices": [{"vram_free": 30e9 if ok else 9e9, "torch_vram_free": 1e9}]}).encode())
         i = self.path.rsplit("/", 1)[-1]
         self._send(200, json.dumps({i: HIST[i]} if i in HIST else {}).encode())
     def do_POST(self):
         d = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        if self.path == "/free": FREED.append(d)
         if self.path != "/prompt": return self._send(200)
         i = str(len(HIST))
         if STATE["oom"]:
@@ -96,8 +100,16 @@ def rig(req):
     shutil.copy(RIG, req["out"])
 
 
+def blip(req):
+    ASKED.append(bool(req.get("only_prepare")))
+    assert all(os.path.isfile(f) for f in req["views"].values())
+    if req.get("only_prepare"): return {}
+    shutil.copy(f"{DATA}/B7-{N}.npz", req["out"])
+    return {"raw_faces": 1}
+
+
 class Svc:
-    blip = worker("blip", lambda q: shutil.copy(f"{DATA}/B7-{N}.npz", q["out"]) and {"raw_faces": 1})
+    blip = worker("blip", blip)
     rig = worker("rig", rig)
     def wait_loaded(self): self.blip.wait_ready(10)
     def check(self): pass
@@ -108,14 +120,17 @@ handler.SVC = Svc()
 service.memory = lambda: {}
 J = pipeline.Job.__init__
 pipeline.Job.__init__ = lambda self, *a: J(self, *a, root=TMP + "/comfy/jobs")
-run = lambda **k: handler.handler({"id": "t", "input": k})
+run = lambda **k: asyncio.run(handler.handler({"id": "t", "input": k}))
 code = lambda r: json.loads(r["error"])["code"]
+service.Service._warm()  # 和线上一样：上色用独立进程
 base = dict(species="cat", photo_url=URL + "/photo", upload={"model": URL + "/up/m", "views": URL + "/up/v"})
 
 t = time.time()
 r = run(**base)
 assert r.get("ok"), r
 print("成品", {k: r[k] for k in ("faces", "mb", "rigged", "timings")}, "用时", round(time.time() - t, 1))
+assert ASKED == [True, False], ASKED  # 先提前处理，再正式建模
+assert FREED == [{"unload_models": True, "free_memory": False}], FREED
 kind, glb = UP["/up/m"]
 assert kind == "model/gltf-binary" and glb[:4] == b"glTF" and r["rigged"]
 g = json.loads(glb[20:20 + int.from_bytes(glb[12:16], "little")])
@@ -124,6 +139,12 @@ assert Image.open(io.BytesIO(UP["/up/v"][1])).size == (2048, 2048)
 if len(sys.argv) > 5: open(sys.argv[5], "wb").write(glb)
 left = [f for f in glob.glob(f"{TMP}/comfy/**/*", recursive=True) if os.path.isfile(f)]
 assert not left, left
+
+STATE["stuck"] = True
+import comfy
+comfy.free()
+assert [f["free_memory"] for f in FREED[1:]] == [False, True], FREED
+STATE["stuck"] = False
 
 assert code(run(**{**base, "species": "fish"})) == "bad_input"
 assert code(run(**{**base, "upload": {}})) == "bad_input"
@@ -139,5 +160,9 @@ STATE["oom"] = False
 Svc.blip.proc.returncode = 1
 try: Svc.blip.call("x", {}, 5); raise SystemExit("应该报错")
 except WorkerDied: pass
+import solo, numpy as np
+bad = solo.IDLE.queue[0]; bad.p.kill(); bad.p.wait()  # 独立进程意外退出：这次照样算完，并补上新的
+V, F = np.eye(3), np.array([[0, 1, 2]])
+assert all(np.allclose(solo.submit("normals", V, F).result(), solo.normals(V, F)) for _ in range(12))
 print("报错处理都对")
 shutil.rmtree(TMP)

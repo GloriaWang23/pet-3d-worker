@@ -165,8 +165,21 @@ def activate():
     _on_gpu = True
 
 
+AHEAD = {}  # 提前处理好的图，只留最近一只的
+
+
+def prepare(req):
+    """四面图 → 模型要的输入。只用 CPU，所以可以在画正脸时先做。"""
+    views = [frame(req["views"][v]) for v in ("front", "right", "back", "left")]
+    return [P.prep_renders(views, qwen_path=PIPE.qwen, dino_size=size) for size in (512, 1024)]
+
+
 @torch.no_grad()
 def make(req):
+    if req.get("only_prepare"):
+        AHEAD.clear()
+        AHEAD[req["out"]] = prepare(req)
+        return {}
     try:
         return _make(req)
     finally:
@@ -193,9 +206,7 @@ def frame(path):
 def _make(req):
     t = time.time()
     activate()
-    views = [frame(req["views"][v]) for v in ("front", "right", "back", "left")]
-    prep = lambda size: P.prep_renders(views, qwen_path=PIPE.qwen, dino_size=size)
-    a, b = prep(512), prep(1024)
+    a, b = AHEAD.pop(req["out"], None) or prepare(req)
     encoders("cuda")
     ra, rb = PIPE.encoder.encode([a])[0], PIPE.encoder.encode([b])[0]
     encoders("cpu")

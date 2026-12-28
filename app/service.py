@@ -3,6 +3,7 @@ import json, os, subprocess, threading, time
 
 import comfy
 import lib
+import solo
 from ipc import Client, WorkerDied
 
 APP = os.path.dirname(os.path.abspath(__file__))
@@ -62,15 +63,22 @@ def memory():
 
 def cpu():
     """容器真正分到几个 CPU（机器显示的核数常常大得多），以及因为用超被系统暂停的累计秒数。"""
-    n, paused = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count(), None
-    try:
-        quota, period = open("/sys/fs/cgroup/cpu.max").read().split()
-        if quota != "max":
-            n = min(n, round(int(quota) / int(period), 1))
-        paused = round(int(next(x.split()[1] for x in open("/sys/fs/cgroup/cpu.stat") if x.startswith("throttled_usec"))) / 1e6, 1)
-    except (OSError, StopIteration, ValueError):
-        pass
-    return dict(cpus=n, paused_s=paused)
+    def read(p):
+        try:
+            return open(p).read().split()
+        except OSError:
+            return []
+    def stat(p, key, unit):
+        w = read(p)
+        return round(int(w[w.index(key) + 1]) / unit, 1) if key in w else None
+    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    quota, period = (read("/sys/fs/cgroup/cpu.max") or read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us") + read("/sys/fs/cgroup/cpu/cpu.cfs_period_us") or ["max", "1"])[:2]
+    if quota not in ("max", "-1"):
+        n = min(n, round(int(quota) / int(period), 1))
+    if os.environ.get("RUNPOD_CPU_COUNT", "").isdigit():
+        n = min(n, int(os.environ["RUNPOD_CPU_COUNT"]))
+    paused = stat("/sys/fs/cgroup/cpu.stat", "throttled_usec", 1e6)
+    return dict(cpus=n, paused_s=stat("/sys/fs/cgroup/cpu/cpu.stat", "throttled_time", 1e9) if paused is None else paused)
 
 
 class Service:
@@ -87,7 +95,7 @@ class Service:
                 link = f"{comfy.ROOT}/models/{sub}/{f}"
                 if not os.path.lexists(link):
                     os.symlink(f"{self.models}/comfy/{sub}/{f}", link)
-        lib.WORKERS = max(1, min(8, int(cpu()["cpus"])))
+        lib.WORKERS = max(1, min(12, int(cpu()["cpus"])))
         port = comfy.URL.rsplit(":", 1)[1]
         self.comfy = self._spawn("comfy", ["/opt/ea/bin/python", "main.py", "--listen", "127.0.0.1", "--port", port, *comfy.LEAN], comfy.ROOT)
         self.blip = self._worker("blip", "/opt/eb/bin/python")
@@ -108,9 +116,9 @@ class Service:
 
     @staticmethod
     def _warm():
-        """上色里的编译部分先跑一遍，不占第一单的时间。"""
-        import numpy as np
-        lib.raster(np.zeros((3, 3)), np.zeros((1, 3), np.int64), 8, 8)
+        """上色要用的编译结果和独立进程先备好，不占第一单的时间。"""
+        lib.warm()
+        solo.start(max(1, min(9, int(cpu()["cpus"]) // 2)))
 
     def wait(self, limit=600):
         """ComfyUI 好了就可以接任务画图；BLIP-3D 继续在后台加载，用到时再等。"""

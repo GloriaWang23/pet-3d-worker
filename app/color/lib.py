@@ -31,9 +31,10 @@ def load(f):
 def colored(m): return m['T'] is not None or m['C'] is not None
 def paint(m,tid,bc):
     """模型自己的颜色画到屏幕上；没颜色就全灰"""
-    q=tid>=0;o=np.zeros(tid.shape+(3,));f=m['F'][tid[q]];w=bc[q][...,None]
-    o[q]=samp(m['T'],(m['U'][f]*w).sum(1)) if m['T'] is not None else (m['C'][f]*w).sum(1) if m['C'] is not None else 128;return o
+    q=tid>=0;o=np.zeros(tid.shape+(3,));c=lambda A:at(A,m['F'],tid[q],bc[q])
+    o[q]=samp(m['T'],c(m['U'])) if m['T'] is not None else c(m['C']) if m['C'] is not None else 128;return o
 WORKERS=-1  # 找最近点用几个线程；线上按容器分到的 CPU 数设
+THREADS=8  # 同时画几个角度
 def geom(path,V,F,U=None):
     """只写形状（可带展开坐标），给显卡步骤用"""
     ps=[V.astype(np.float32).tobytes(),F.astype(np.uint32).tobytes()]+([U.astype(np.float32).tobytes()] if U is not None else []);bv,o=[],0
@@ -57,8 +58,29 @@ def raster(P,F,W,H):
                 z=w0*a[2]+w1*b[2]+w2*c[2]
                 if z>zb[y,x]: zb[y,x]=z;tid[y,x]=t;bc[y,x,0]=w0;bc[y,x,1]=w1;bc[y,x,2]=w2
     return tid,bc,zb
+@nb.njit(cache=True,nogil=True)
+def hits(P,F,W,H):
+    """每个三角面在这个角度看不看得到"""
+    t=raster(P,F,W,H)[0];o=np.zeros(len(F),np.int64)
+    for y in range(H):
+        for x in range(W):
+            if t[y,x]>=0: o[t[y,x]]=1
+    return o
+@nb.njit(cache=True,nogil=True)
+def _at(A,F,t,b):
+    n,k=len(t),A.shape[1];o=np.empty((n,k))
+    for i in range(n):
+        x,y,z=F[t[i],0],F[t[i],1],F[t[i],2];p,q,r=np.float64(b[i,0]),np.float64(b[i,1]),np.float64(b[i,2])
+        for j in range(k): o[i,j]=A[x,j]*p+A[y,j]*q+A[z,j]*r
+    return o
+def at(A,F,t,b):
+    """只算给定的点：t 是每个点所在的三角面，b 是它在面里的位置"""
+    return _at(np.ascontiguousarray(A,np.float64),np.ascontiguousarray(F,np.int64),np.ascontiguousarray(t,np.int64),np.ascontiguousarray(b,np.float32))
+def warm():
+    """把编译的几个函数各跑一遍：构建镜像时存下编译结果，启动时读进来"""
+    P,F=np.zeros((3,3)),np.zeros((1,3),np.int64);raster(P,F,8,8);hits(P,F,8,8);at(P,F,F[0,:1],np.zeros((1,3),np.float32))
 def interp(A,F,tid,bc):
-    o=np.zeros(tid.shape+(A.shape[1],));m=tid>=0;f=F[tid[m]];o[m]=(A[f]*bc[m][...,None]).sum(1);return o
+    o=np.zeros(tid.shape+(A.shape[1],));m=tid>=0;o[m]=at(A,F,tid[m],bc[m]);return o
 def samp(T,uv):
     """双线性，uv 原点左上，单位 0-1"""
     import cv2;h,w=T.shape[:2];s=uv.shape[:-1];q=uv.reshape(1,-1,2).astype(np.float32) if uv.ndim!=3 else uv.astype(np.float32)

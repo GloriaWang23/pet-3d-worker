@@ -1,5 +1,5 @@
 """Runpod 任务入口。请求和返回格式见 README。"""
-import base64, json, os, sys, time, traceback, urllib.error, urllib.request
+import asyncio, base64, json, os, sys, time, traceback, urllib.error, urllib.request
 
 APP = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [APP, f"{APP}/color"]
@@ -100,9 +100,10 @@ def fail(code, message, timings, refresh):
     return out
 
 
-def handler(event):
+def work(event):
+    """做一只宠物，从头到尾 1 分钟左右，全程占着这个线程。"""
     global DONE
-    t0, work, timings = time.time(), None, {}
+    t0, job, timings = time.time(), None, {}
     try:
         inp = event.get("input")
         if isinstance(inp, dict) and inp.get("task") == "diagnostics":
@@ -111,26 +112,38 @@ def handler(event):
         SVC.check()
         data = photo(inp)
         timings["download"] = round(time.time() - t0, 2)
-        work = Job(data, inp["species"], SVC.blip, SVC.rig)
-        work.before_shape = SVC.wait_loaded
-        info = work.run()
+        job = Job(data, inp["species"], SVC.blip, SVC.rig)
+        job.before_shape = SVC.wait_loaded
+        info = job.run()
         t = time.time()
-        files = deliver(work, up, inp.get("inline"))
-        timings.update(work.timings, upload=round(time.time() - t, 2), total=round(time.time() - t0, 2))
+        files = deliver(job, up, inp.get("inline"))
+        timings.update(job.timings, upload=round(time.time() - t, 2), total=round(time.time() - t0, 2))
         DONE += 1
         print(f"job done {json.dumps(timings)}", flush=True)
         return dict(ok=True, image=IMAGE, uptime=round(t0 - service.T0), job_number=DONE, timings=timings, memory=service.memory(), cpu=service.cpu(), **info, **files)
     except JobError as e:
-        return fail(e.code, str(e), timings | (work.timings if work else {}), False)
+        return fail(e.code, str(e), timings | (job.timings if job else {}), False)
     except Exception as e:
         traceback.print_exc()
         msg = f"{type(e).__name__}: {e}"
         # 常驻程序死了、超时、显存不够：换一台干净的 worker，网站可以重试
         broken = isinstance(e, (WorkerDied, TimeoutError)) or any(s in msg.lower() for s in ("out of memory", "outofmemory", "allocation on device")) or bool(SVC.dead())
-        return fail("busy_retry" if broken else "internal", msg, timings | (work.timings if work else {}), broken)
+        return fail("busy_retry" if broken else "internal", msg, timings | (job.timings if job else {}), broken)
     finally:
-        if work:
-            work.clean()
+        if job:
+            job.clean()
+
+
+ONE = asyncio.Lock()
+
+
+async def handler(event):
+    """活放到另一个线程里干，主线程留给 Runpod 组件收发。
+
+    组件做完一只就马上领下一只，同时在后台把上一只的结果发出去。如果在主线程里干活，结果会一直卡到下一只做完，
+    超过时限后还会被当成丢失、整只重跑。"""
+    async with ONE:  # 显卡一次只做一只
+        return await asyncio.to_thread(work, event)
 
 
 if __name__ == "__main__":
