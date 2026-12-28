@@ -27,8 +27,7 @@ RUN set -e; export UV_CACHE_DIR=/opt/uvcache; FA=https://github.com/Dao-AILab/fl
     rm -rf /build/wb /build/wc /opt/uvcache
 
 RUN set -e; get(){ git init -q "$1"; git -C "$1" remote add origin "$2"; git -C "$1" fetch -q --depth 1 origin "$3"; git -C "$1" checkout -q FETCH_HEAD; rm -rf "$1/.git" "$1"/*.whl "$1/wheels" "$1/examples"; }; \
-    get /opt/blip https://huggingface.co/spaces/weikaih/BLIP-3D $BLIP_REV; get /opt/skin https://huggingface.co/spaces/VAST-AI/SkinTokens $SKIN_REV; \
-    sed -i "/^import gradio/d;/^gr\.TEMP_DIR/d" /opt/skin/demo.py; rm -rf /opt/skin/assets
+    get /opt/blip https://huggingface.co/spaces/weikaih/BLIP-3D $BLIP_REV; get /opt/skin https://huggingface.co/spaces/VAST-AI/SkinTokens $SKIN_REV; rm -rf /opt/skin/assets
 
 COPY app /app
 COPY models.json /app/models.json
@@ -37,11 +36,11 @@ ENV COMFY_ROOT=/opt/ComfyUI COMFY_URL=http://127.0.0.1:18188 BLIP_DIR=/opt/blip 
 RUN mkdir -p /work/jobs /work/ipc /app/tuning /app/noweb
 
 # 没有显卡也能查的问题在这里就让构建失败，不带到线上（建模库导入时会问显卡型号，自检时给个假的）
-COPY scripts/selfcheck.py /build/selfcheck.py
+COPY scripts/selfcheck.py scripts/selfcheck_rig.py /build/
 RUN set -e; /opt/ea/bin/python /build/selfcheck.py > /tmp/c.log 2>&1 || { tail -60 /tmp/c.log; exit 1; }; tail -1 /tmp/c.log; rm -rf /tmp/c.log; \
     cd /app; PYTHONPATH=/app:/app/color /opt/ea/bin/python -c "import runpod, pipeline, service; print('ea', runpod.__version__)"; \
     cd /opt/blip; FLEX_GEMM_USE_AUTOTUNE_CACHE=0 /opt/eb/bin/python -c "from blip3d.utils import backend; backend.setup('eval'); import torch; torch.cuda.get_device_name = lambda *a: 'A100'; import flash_attn, cumesh, o_voxel, nvdiffrast.torch; import blip3d.infer.cascade, blip3d.infer.export, blip3d.infer.pipeline, blip3d.infer.presets, blip3d.cond.prep; print('eb', torch.__version__)"; \
-    cd /opt/skin; /opt/ec/bin/python -c "import torch, flash_attn, bpy, demo; print('ec', torch.__version__, bpy.app.version_string)"
+    /opt/ec/bin/python /build/selfcheck_rig.py
 
 ARG IMAGE_TAG=dev
 ENV IMAGE_TAG=$IMAGE_TAG
