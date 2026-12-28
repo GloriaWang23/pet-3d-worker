@@ -9,4 +9,4 @@ TPL=$(runpodctl template create --serverless --name pet-3d --image "ghcr.io/glor
   --env "{\"MODEL_REPO\":\"${REPO}\",\"MODEL_SHA\":\"${SHA}\",\"RUNPOD_INIT_TIMEOUT\":\"900\"}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
 echo "模板 ${TPL}"
 runpodctl serverless create --name pet-3d --template-id "${TPL}" --gpu-id "NVIDIA GeForce RTX 5090" --model-reference "https://huggingface.co/${REPO}:${SHA}" \
-  --workers-min 0 --workers-max 1 --idle-timeout 15 --execution-timeout 300 --min-cuda-version 13.2 --flash-boot --scale-by delay --scale-threshold 4
+  --workers-min 0 --workers-max 1 --idle-timeout 15 --execution-timeout 600 --min-cuda-version 13.2 --flash-boot --scale-by delay --scale-threshold 4
