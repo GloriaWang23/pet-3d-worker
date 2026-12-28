@@ -1,0 +1,18 @@
+name: sync models
+# 按 models.json 把模型从原仓库复制到我们自己的 HuggingFace 仓库，并删掉清单以外的文件。
+# 需要仓库密钥 HF_TOKEN（写权限）。最后打印的提交号就是部署时用的 MODEL_SHA。
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q "huggingface_hub[hf_xet]"
+      - run: python scripts/sync_models.py GloriaWang23/pet-3d-runtime
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_XET_HIGH_PERFORMANCE: "1"
