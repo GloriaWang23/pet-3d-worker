@@ -36,11 +36,11 @@ ENV COMFY_ROOT=/opt/ComfyUI COMFY_URL=http://127.0.0.1:18188 BLIP_DIR=/opt/blip 
     NUMBA_NUM_THREADS=4 OMP_NUM_THREADS=4 TRITON_CACHE_DIR=/work/triton FLEX_GEMM_AUTOTUNE_CACHE_PATH=/app/tuning/autotune.json XFORMERS_IGNORE_FLASH_VERSION_CHECK=1 OPENCV_IO_ENABLE_OPENEXR=1
 RUN mkdir -p /work/jobs /work/ipc /app/tuning /app/noweb
 
-# 没有显卡也能查的问题在这里就让构建失败，不带到线上
+# 没有显卡也能查的问题在这里就让构建失败，不带到线上（建模库导入时会问显卡型号，自检时给个假的）
 COPY scripts/selfcheck.py /build/selfcheck.py
 RUN set -e; /opt/ea/bin/python /build/selfcheck.py > /tmp/c.log 2>&1 || { tail -60 /tmp/c.log; exit 1; }; tail -1 /tmp/c.log; rm -rf /tmp/c.log; \
     cd /app; PYTHONPATH=/app:/app/color /opt/ea/bin/python -c "import runpod, pipeline, service; print('ea', runpod.__version__)"; \
-    cd /opt/blip; FLEX_GEMM_USE_AUTOTUNE_CACHE=0 /opt/eb/bin/python -c "from blip3d.utils import backend; backend.setup('eval'); import torch, flash_attn, cumesh, o_voxel, nvdiffrast.torch; import blip3d.infer.cascade, blip3d.infer.export, blip3d.infer.pipeline, blip3d.infer.presets, blip3d.cond.prep; print('eb', torch.__version__)"; \
+    cd /opt/blip; FLEX_GEMM_USE_AUTOTUNE_CACHE=0 /opt/eb/bin/python -c "from blip3d.utils import backend; backend.setup('eval'); import torch; torch.cuda.get_device_name = lambda *a: 'A100'; import flash_attn, cumesh, o_voxel, nvdiffrast.torch; import blip3d.infer.cascade, blip3d.infer.export, blip3d.infer.pipeline, blip3d.infer.presets, blip3d.cond.prep; print('eb', torch.__version__)"; \
     cd /opt/skin; /opt/ec/bin/python -c "import torch, flash_attn, bpy, demo; print('ec', torch.__version__, bpy.app.version_string)"
 
 ARG IMAGE_TAG=dev
