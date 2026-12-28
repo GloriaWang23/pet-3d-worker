@@ -45,12 +45,23 @@ from blip3d.utils import backend  # noqa: E402
 backend.setup("eval")  # 要在导入模型代码之前选好注意力后端
 import cumesh  # noqa: E402
 import blip3d.infer.cascade as cascade  # noqa: E402
+import blip3d.train.ckpt as ckpt  # noqa: E402
 from blip3d.cond import prep as P  # noqa: E402
 from blip3d.infer.export import decode  # noqa: E402
 from blip3d.infer.pipeline import Pipeline  # noqa: E402
 from blip3d.infer.presets import preset_for  # noqa: E402
 
 print(f"imports {time.time() - T0:.1f}s", flush=True)
+
+
+def load_needed(ckpt_dir, use_ema=True, require_ema=True):
+    """只读用得上的权重。形状模型的文件里有 6 GB 是训练时带进去的旧解码器，原来的代码读完就扔。"""
+    from safetensors import safe_open
+    with safe_open(f"{ckpt_dir}/model.safetensors", "pt") as f:
+        return {k: f.get_tensor(k) for k in f.keys() if not k.startswith(ckpt.V12_DEAD_PREFIXES)}
+
+
+ckpt.load_state = load_needed
 ON_CPU = os.environ.get("BLIP_LOAD", "cpu") == "cpu"
 STEPS, TEX_STEPS, SEED = 12, 6, 42
 SHAPE_512 = replace(cascade.CASCADE_1024_SHAPE_512, steps=STEPS)

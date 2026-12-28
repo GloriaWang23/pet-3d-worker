@@ -1,5 +1,5 @@
 """ops/run.sh send <端点ID> <输出目录> <标签> <种类:照片>…
-同时提交一只或多只，盯到结束。每 5 秒查一次，把排队、计费时间、每步用时和文件存下来。超过 15 分钟就取消。"""
+同时提交一只或多只，盯到结束。每 5 秒查一次，把排队、计费时间、每步用时和文件存下来。超过 LIMIT_S（默认 900 秒）就取消。"""
 import base64, json, os, sys, time, urllib.request
 
 ep, out, label, *pets = sys.argv[1:]
@@ -27,10 +27,10 @@ for p in pets:
     jobs[api("run", {"input": inp})["id"]] = (kind, os.path.basename(path).split("-")[0].split(".")[0] or kind)
 t0, last, rows = time.time(), None, []
 while jobs:
-    if time.time() - t0 > 900:
+    if time.time() - t0 > float(os.environ.get("LIMIT_S", 900)):
         for j in jobs:
             api(f"cancel/{j}", {})
-        print("超过 15 分钟，已取消", list(jobs)); break
+        print("超时，已取消", list(jobs)); break
     h = api("health")
     state = f"worker {({k: v for k, v in h['workers'].items() if v})} 任务 {({k: v for k, v in h['jobs'].items() if v and k in ('inProgress', 'inQueue')})}"
     if state != last:

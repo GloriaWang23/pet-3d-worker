@@ -109,7 +109,7 @@ def strict(hd,sg):
     xs=np.nonzero((hd>.5).any(0))[0]
     if not len(xs): return 0.
     t=(np.arange(hd.shape[1])-xs.min())/(np.ptp(xs)+1e-6);t=t if sg>0 else 1-t;return np.clip((t-.4)/.15,0,1)[None]
-def main(src,pre,out,faces=55000,TS=2048,free=False,donor=None,unwrap=None,fill=None,bump=True,hires=None,calm_it=0):
+def main(src,pre,out,faces=55000,TS=2048,free=False,donor=None,unwrap=None,fill=None,bump=True,hires=None,calm_it=0,on_mesh=None):
     """hires：正面图的高清版，脸部单独占一块贴图直接用它；donor：没颜色的模型从同位置的另一个模型借颜色来对齐；unwrap(V,F)→(V,F,U)：换成显卡展开；fill(V,F,U)→贴图：看不到的地方换一个颜色来源"""
     t0=time.time();T_={};last=[t0]
     def tm(s,k=None):
@@ -146,6 +146,7 @@ def main(src,pre,out,faces=55000,TS=2048,free=False,donor=None,unwrap=None,fill=
         for a in range(4):
             for b_ in range(4): tid[cy+a,cx+b_]=miss;bc[cy+a,cx+b_]=1/3
         print(f'  没分到贴图的小面 {len(miss)}')
+    if on_mesh: on_mesh(V[vm],F2)  # 形状到这里就定了，后面只剩上色：骨骼可以同时开始
     g=tid>=0;X=interp(V[vm],F2,tid,bc)[g];Nn=interp(Ns[vm],F2,tid,bc)[g];Nn/=np.linalg.norm(Nn,axis=1,keepdims=True)+1e-9
     # 2 四面图对齐并取色
     lo=np.zeros((len(X),3));hi=np.zeros((len(X),3));wl=np.zeros(len(X));wh=np.zeros(len(X));l2=np.zeros((len(X),3));w2=np.zeros(len(X))

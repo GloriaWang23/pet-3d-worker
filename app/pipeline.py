@@ -1,5 +1,6 @@
 """一次任务：一张照片 → 带骨骼的 3D 宠物。每一步都是固定参数，不逐只调整。"""
 import glob, io, os, shutil, time, uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -21,6 +22,7 @@ except ImportError:
 Image.MAX_IMAGE_PIXELS = 120_000_000
 MAX_SIDE = 3072  # 超大照片先缩小；后面只裁宠物附近并缩到 1024
 GRAY = (205, 205, 205)
+POOL = ThreadPoolExecutor(1)
 
 
 class JobError(Exception):
@@ -165,13 +167,18 @@ class Job:
 
     def color(self):
         hires.make(self.path("s1-front.png"), self.path("face.png"), None, self.path("hi.png"))
-        m = bake.main(self.path("shell.glb"), self.path("f1"), self.path("pet.glb"), unwrap=comfy.unwrap, hires=self.path("hi.png"), donor=self.donor, calm_it=30)
+        m = bake.main(self.path("shell.glb"), self.path("f1"), self.path("pet.glb"), unwrap=comfy.unwrap, hires=self.path("hi.png"), donor=self.donor, calm_it=30, on_mesh=self._start_rig)
         self.info = dict(faces=int(m["faces"]), cover=m["cover"], color_steps=m["time"])
+
+    def _start_rig(self, V, F):
+        """形状定下来就开始装骨骼，和上色同时进行。骨骼只看形状，不看颜色。"""
+        lib.geom(self.path("mesh.glb"), V, F)
+        self._rig = POOL.submit(self.rig_worker.call, self.key, {"src": self.path("mesh.glb"), "out": self.path("rig.glb")}, 90)
 
     def bones(self):
         """骨骼失败不算整单失败，交付不带骨骼的模型。"""
         try:
-            self.rig_worker.call(self.key, {"src": self.path("pet.glb"), "out": self.path("rig.glb")}, 90)
+            self._rig.result()
             skin.go(self.path("rig.glb"), self.path("pet.glb"), self.path("pet-rigged.glb"))
             os.replace(self.path("pet-rigged.glb"), self.path("pet.glb"))
             self.info["rigged"] = True

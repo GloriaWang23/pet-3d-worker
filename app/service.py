@@ -51,7 +51,12 @@ def memory():
     used = read("/sys/fs/cgroup/memory.current") or read("/sys/fs/cgroup/memory/memory.usage_in_bytes")
     peak = read("/sys/fs/cgroup/memory.peak") or read("/sys/fs/cgroup/memory/memory.max_usage_in_bytes")
     gb = lambda v: round(v / 1e9, 1) if v and v < 1 << 60 else None
-    return dict(limit_gb=gb(limit), used_gb=gb(used), peak_gb=gb(peak))
+    anon = None
+    try:  # 真正占着的部分；其余是读文件的缓存，内存紧张时系统会自动收回
+        anon = int(next(x.split()[1] for x in open("/sys/fs/cgroup/memory.stat") if x.startswith("anon ")))
+    except (OSError, StopIteration, ValueError):
+        pass
+    return dict(limit_gb=gb(limit), used_gb=gb(used), peak_gb=gb(peak), held_gb=gb(anon))
 
 
 class Service:
@@ -69,7 +74,7 @@ class Service:
                 if not os.path.lexists(link):
                     os.symlink(f"{self.models}/comfy/{sub}/{f}", link)
         port = comfy.URL.rsplit(":", 1)[1]
-        self.comfy = self._spawn("comfy", ["/opt/ea/bin/python", "main.py", "--listen", "127.0.0.1", "--port", port, "--cache-classic", *comfy.LEAN], comfy.ROOT)
+        self.comfy = self._spawn("comfy", ["/opt/ea/bin/python", "main.py", "--listen", "127.0.0.1", "--port", port, *comfy.LEAN], comfy.ROOT)
         self.blip = self._worker("blip", "/opt/eb/bin/python")
         self.rig = self._worker("rig", "/opt/ec/bin/python")
         threading.Thread(target=self._warm, daemon=True).start()
